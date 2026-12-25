@@ -227,7 +227,14 @@ def test_get_telemetry_history():
     response_404 = client.get("/api/telemetry/history/999")
     assert response_404.status_code == 404
 
-def test_ingest_rate_limiting():
+def test_ingest_rate_limiting(monkeypatch):
+    import predictor
+
+    monkeypatch.setattr(
+        predictor,
+        "fetch_weather_forecast",
+        lambda lat, lon: {"temp": 25.0, "humidity": 50.0, "wind_speed": 3.0, "wind_dir": 270, "boundary_layer": 800},
+    )
     payload = {
         "node_id": 1,
         "pm25": 45.0,

@@ -263,23 +263,16 @@ def trigger_grap_ticket(db: Session, node_id: int, forecasted_aqi: float, weathe
 def dispatch_telegram_alert(db: Session, message: str):
     """
     Sends an automated notification to a Telegram channel/group using the Bot API.
-    Loads credentials from db SystemSettings, falling back to environment variables.
+    Loads credentials strictly from environment variables.
     """
-    settings = db.query(SystemSettings).order_by(SystemSettings.id.desc()).first()
-    bot_token = settings.telegram_bot_token if settings else None
-    chat_id = settings.telegram_chat_id if settings else None
-
-    if not bot_token:
-        bot_token = config_settings.TELEGRAM_BOT_TOKEN
-    if not chat_id:
-        chat_id = config_settings.TELEGRAM_CHAT_ID
+    bot_token = config_settings.TELEGRAM_BOT_TOKEN
+    chat_id = config_settings.TELEGRAM_CHAT_ID
     
     if bot_token and chat_id:
         url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
         payload = {
             "chat_id": chat_id,
-            "text": f"🚨 *SmartAQI Clean Air Alert* 🚨\n\n{message}",
-            "parse_mode": "Markdown"
+            "text": f"🚨 SmartAQI Clean Air Alert 🚨\n\n{message}"
         }
         try:
             response = requests.post(url, json=payload, timeout=5)
@@ -290,5 +283,5 @@ def dispatch_telegram_alert(db: Session, message: str):
         except Exception as e:
             print(f"❌ Failed to dispatch Telegram alert: {e}")
     else:
-        print("ℹ️ Telegram credentials not configured. Set in Settings Panel to enable live alerts.")
+        print("ℹ️ Telegram credentials not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID environment variables to enable live alerts.")
         print(f"📢 [Logged Alert] -> {message}")

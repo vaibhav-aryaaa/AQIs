@@ -71,8 +71,6 @@ class SystemSettings(Base):
     __tablename__ = "system_settings"
 
     id = Column(Integer, primary_key=True, index=True)
-    telegram_bot_token = Column(String, default="")
-    telegram_chat_id = Column(String, default="")
     alert_threshold_aqi = Column(Float, default=150.0)
 
 
@@ -149,8 +147,6 @@ def init_db():
         # Check if settings exist, if not seed them
         if db.query(SystemSettings).count() == 0:
             default_settings = SystemSettings(
-                telegram_bot_token=settings.TELEGRAM_BOT_TOKEN,
-                telegram_chat_id=settings.TELEGRAM_CHAT_ID,
                 alert_threshold_aqi=150.0
             )
             db.add(default_settings)

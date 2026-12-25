@@ -145,29 +145,58 @@ def test_get_tickets():
     assert data[0]["message"] == "Test warning details"
 
 def test_settings_endpoints():
-    # Test GET settings default value
+    # Test GET settings default value (must not expose Telegram credentials)
     response = client.get("/api/settings")
     assert response.status_code == 200
     data = response.json()
-    assert "telegram_bot_token" in data
+    assert "telegram_bot_token" not in data
+    assert "telegram_chat_id" not in data
     assert data["alert_threshold_aqi"] == 150.0
 
-    # Test POST settings
-    payload = {
-        "telegram_bot_token": "test_token_123",
-        "telegram_chat_id": "test_chat_456",
-        "alert_threshold_aqi": 180.0
-    }
-    post_res = client.post("/api/settings", json=payload)
+    # Test POST settings validation (0-500 range)
+    assert client.post("/api/settings", json={"alert_threshold_aqi": -5}).status_code == 422
+    assert client.post("/api/settings", json={"alert_threshold_aqi": 501}).status_code == 422
+
+    # Test POST settings valid update
+    post_res = client.post("/api/settings", json={"alert_threshold_aqi": 180.0})
     assert post_res.status_code == 200
     
-    # Verify values are updated
+    # Verify values are updated and credentials are still absent
     get_res = client.get("/api/settings")
     assert get_res.status_code == 200
     updated_data = get_res.json()
-    assert updated_data["telegram_bot_token"] == "test_token_123"
-    assert updated_data["telegram_chat_id"] == "test_chat_456"
+    assert "telegram_bot_token" not in updated_data
+    assert "telegram_chat_id" not in updated_data
     assert updated_data["alert_threshold_aqi"] == 180.0
+
+def test_telegram_alert_uses_env_without_markdown(monkeypatch):
+    import predictor
+
+    captured = {}
+
+    class DummyResponse:
+        status_code = 200
+        text = "ok"
+
+    def fake_post(url, json=None, timeout=None):
+        captured["url"] = url
+        captured["json"] = json
+        return DummyResponse()
+
+    monkeypatch.setattr(predictor.config_settings, "TELEGRAM_BOT_TOKEN", "env_token_xyz")
+    monkeypatch.setattr(predictor.config_settings, "TELEGRAM_CHAT_ID", "env_chat_789")
+    monkeypatch.setattr(predictor.requests, "post", fake_post)
+
+    db = TestingSessionLocal()
+    try:
+        predictor.dispatch_telegram_alert(db, "AQI is high at Connaught_Place")
+    finally:
+        db.close()
+
+    assert captured["url"] == "https://api.telegram.org/botenv_token_xyz/sendMessage"
+    assert captured["json"]["chat_id"] == "env_chat_789"
+    assert "parse_mode" not in captured["json"]
+    assert "Connaught_Place" in captured["json"]["text"]
 
 def test_get_telemetry_history():
     db = TestingSessionLocal()

@@ -4,8 +4,6 @@ import { Save, Info, CheckCircle, AlertCircle } from 'lucide-react';
 const API_BASE = import.meta.env.VITE_API_URL || '';
 
 export default function SettingsPage() {
-  const [botToken, setBotToken] = useState('');
-  const [chatId, setChatId] = useState('');
   const [threshold, setThreshold] = useState(150);
   
   const [loading, setLoading] = useState(false);
@@ -16,8 +14,6 @@ export default function SettingsPage() {
       try {
         const res = await fetch(`${API_BASE}/api/settings`);
         const data = await res.json();
-        setBotToken(data.telegram_bot_token);
-        setChatId(data.telegram_chat_id);
         setThreshold(data.alert_threshold_aqi);
       } catch (err) {
         console.error('Error fetching system settings:', err);
@@ -36,8 +32,6 @@ export default function SettingsPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          telegram_bot_token: botToken,
-          telegram_chat_id: chatId,
           alert_threshold_aqi: parseFloat(threshold)
         })
       });
@@ -98,51 +92,11 @@ export default function SettingsPage() {
               System Settings & Alerts
             </h2>
             <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '5px 0 0 0' }}>
-              Configure alert limits and setup free Telegram notifications.
+              Configure AQI alert threshold limits (0–500). Telegram notifications use server environment variables.
             </p>
           </div>
 
           <form onSubmit={handleSaveSettings} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            {/* Telegram Token */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: 'var(--text-primary)' }}>Telegram Bot Token</label>
-              <input 
-                type="text"
-                placeholder="e.g. 123456789:ABCdefGhIJKlmNoPQRsTUVwxyZ"
-                value={botToken}
-                onChange={(e) => setBotToken(e.target.value)}
-                style={{
-                  background: 'var(--bg-primary)',
-                  border: '1px solid var(--border-primary)',
-                  borderRadius: '10px',
-                  padding: '12px',
-                  color: 'var(--text-primary)',
-                  fontSize: '0.9rem',
-                  outline: 'none'
-                }}
-              />
-            </div>
-
-            {/* Telegram Chat ID */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: 'var(--text-primary)' }}>Telegram Chat ID / Channel ID</label>
-              <input 
-                type="text"
-                placeholder="e.g. -100123456789 or 987654321"
-                value={chatId}
-                onChange={(e) => setChatId(e.target.value)}
-                style={{
-                  background: 'var(--bg-primary)',
-                  border: '1px solid var(--border-primary)',
-                  borderRadius: '10px',
-                  padding: '12px',
-                  color: 'var(--text-primary)',
-                  fontSize: '0.9rem',
-                  outline: 'none'
-                }}
-              />
-            </div>
-
             {/* Alert Threshold AQI */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: 'var(--text-primary)' }}>
@@ -150,7 +104,7 @@ export default function SettingsPage() {
               </label>
               <div style={{ display: 'flex', gap: '15px', alignItems: 'center' }}>
                 <input 
-                  type="range" min="50" max="300" step="5" value={threshold}
+                  type="range" min="0" max="500" step="5" value={threshold}
                   onChange={(e) => setThreshold(parseInt(e.target.value))}
                   style={{ flex: 1, accentColor: 'var(--accent-color)', cursor: 'pointer' }}
                 />
@@ -245,25 +199,11 @@ export default function SettingsPage() {
             gap: '6px'
           }}>
             <Info size={16} color="var(--accent-color)" />
-            <span>Guide: How to set up a Free Telegram Bot</span>
+            <span>Telegram Alerts Configuration</span>
           </h3>
-          <ol style={{ paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '8px', color: 'var(--text-secondary)' }}>
-            <li>
-              Open Telegram and search for <strong>@BotFather</strong>.
-            </li>
-            <li>
-              Send the command <code>/newbot</code>. Follow the prompts to name your bot and choose a username.
-            </li>
-            <li>
-              BotFather will message you a <strong>HTTP API Token</strong>. Copy and paste it in the <strong>Telegram Bot Token</strong> input above.
-            </li>
-            <li>
-              Search Telegram for <strong>@chatid_echo_bot</strong>, press start, and copy the numerical chat ID it returns (e.g. <code>987654321</code>). Paste it in the <strong>Telegram Chat ID</strong> input.
-            </li>
-            <li>
-              Now search for your bot username on Telegram, press <strong>Start</strong> to activate your chat window, and test by generating a predicted AQI above your threshold!
-            </li>
-          </ol>
+          <p style={{ margin: 0, color: 'var(--text-secondary)' }}>
+            Telegram alert delivery is configured via server environment variables (<code>TELEGRAM_BOT_TOKEN</code> and <code>TELEGRAM_CHAT_ID</code>) and is never exposed through the API.
+          </p>
         </div>
       </div>
     </div>

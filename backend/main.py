@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from config import settings
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -551,22 +551,16 @@ def get_telemetry_history(node_id: int, hours: int = 6, db: Session = Depends(ge
     ]
 
 class SettingsSchema(BaseModel):
-    telegram_bot_token: str
-    telegram_chat_id: str
-    alert_threshold_aqi: float
+    alert_threshold_aqi: float = Field(..., ge=0.0, le=500.0)
 
 @app.get("/api/settings")
 def get_settings(db: Session = Depends(get_db)):
     settings = db.query(SystemSettings).order_by(SystemSettings.id.desc()).first()
     if not settings:
         return {
-            "telegram_bot_token": "",
-            "telegram_chat_id": "",
             "alert_threshold_aqi": 150.0
         }
     return {
-        "telegram_bot_token": settings.telegram_bot_token,
-        "telegram_chat_id": settings.telegram_chat_id,
         "alert_threshold_aqi": settings.alert_threshold_aqi
     }
 
@@ -577,8 +571,6 @@ def save_settings(payload: SettingsSchema, db: Session = Depends(get_db)):
         settings = SystemSettings()
         db.add(settings)
     
-    settings.telegram_bot_token = payload.telegram_bot_token
-    settings.telegram_chat_id = payload.telegram_chat_id
     settings.alert_threshold_aqi = payload.alert_threshold_aqi
     
     db.commit()

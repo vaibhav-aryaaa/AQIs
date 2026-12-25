@@ -46,10 +46,25 @@ export default function App() {
     
     const triggerRandomSimulation = async () => {
       try {
-        const apiBaseUrl = import.meta.env.VITE_API_URL || '';
-        const res = await fetch(`${apiBaseUrl}/api/simulate/random-anomaly`, {
-          method: 'POST'
+        const apiBaseUrl = import.meta.env.VITE_API_URL || (window.location.hostname.endsWith('vercel.app') ? 'https://smartaqi-backend.onrender.com' : '');
+        let adminKey = sessionStorage.getItem('smartaqi_admin_key') || '';
+        let res = await fetch(`${apiBaseUrl}/api/simulate/random-anomaly`, {
+          method: 'POST',
+          headers: adminKey ? { 'X-API-Key': adminKey } : {}
         });
+        if (res.status === 401) {
+          const entered = window.prompt('Admin API Key required for Auto-Simulate:');
+          if (entered) {
+            sessionStorage.setItem('smartaqi_admin_key', entered);
+            res = await fetch(`${apiBaseUrl}/api/simulate/random-anomaly`, {
+              method: 'POST',
+              headers: { 'X-API-Key': entered }
+            });
+          } else {
+            setAutoSimulate(false);
+            return;
+          }
+        }
         const data = await res.json();
         console.log('Random simulation triggered:', data);
       } catch (err) {

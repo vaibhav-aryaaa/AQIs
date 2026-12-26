@@ -89,28 +89,46 @@ export default function TicketList({ tickets = [], onToggleSidebar, loading = fa
                 cursor: 'default'
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: '700', fontSize: '0.8rem', fontFamily: '"Space Grotesk", sans-serif' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: '700', fontSize: '0.8rem', fontFamily: '"Space Grotesk", sans-serif', gap: '6px' }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                   <AlertTriangle size={14} />
                   {(ticket.area_name || `ZONE ${ticket.node_id}`).toUpperCase()} - {ticket.severity.toUpperCase()}
                 </span>
-                <span
-                  style={{
-                    background: isResolved ? 'var(--accent-glow)' : 'rgba(245, 158, 11, 0.1)',
-                    color: isResolved ? 'var(--accent-color)' : '#f59e0b',
-                    border: `1px solid ${isResolved ? 'var(--border-glow)' : 'rgba(245, 158, 11, 0.25)'}`,
-                    padding: '2px 8px',
-                    borderRadius: '8px',
-                    fontSize: '0.65rem',
-                    fontWeight: '700',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}
-                >
-                  {isResolved ? <CheckCircle size={10} /> : null}
-                  {ticket.status.toUpperCase()}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  {ticket.source === 'simulated' && (
+                    <span
+                      style={{
+                        background: 'rgba(148, 163, 184, 0.15)',
+                        color: 'var(--text-secondary)',
+                        border: '1px solid rgba(148, 163, 184, 0.3)',
+                        padding: '2px 6px',
+                        borderRadius: '6px',
+                        fontSize: '0.62rem',
+                        fontWeight: '700',
+                        letterSpacing: '0.04em'
+                      }}
+                    >
+                      DEMO
+                    </span>
+                  )}
+                  <span
+                    style={{
+                      background: isResolved ? 'var(--accent-glow)' : 'rgba(245, 158, 11, 0.1)',
+                      color: isResolved ? 'var(--accent-color)' : '#f59e0b',
+                      border: `1px solid ${isResolved ? 'var(--border-glow)' : 'rgba(245, 158, 11, 0.25)'}`,
+                      padding: '2px 8px',
+                      borderRadius: '8px',
+                      fontSize: '0.65rem',
+                      fontWeight: '700',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    {isResolved ? <CheckCircle size={10} /> : null}
+                    {ticket.status.toUpperCase()}
+                  </span>
+                </div>
               </div>
               <p style={{ margin: 0, fontSize: '0.8rem', lineHeight: '1.4', color: 'var(--text-primary)' }}>
                 {ticket.message}

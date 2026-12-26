@@ -313,6 +313,7 @@ def test_get_telemetry_history():
     assert response_404.status_code == 404
 
 def test_ingest_rate_limiting(monkeypatch):
+    import main
     import predictor
 
     monkeypatch.setattr(
@@ -330,21 +331,163 @@ def test_ingest_rate_limiting(monkeypatch):
     # Send 100 rapid requests
     responses = [client.post("/api/telemetry", json=payload) for _ in range(100)]
     status_codes = [r.status_code for r in responses]
+    main.limiter.reset()
     assert 429 in status_codes
 
-def test_rate_limit_uses_x_forwarded_for():
+def test_rate_limit_trusted_proxy_hops_and_localhost_exemption(monkeypatch):
     import main
     from starlette.requests import Request
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/telemetry",
-        "headers": [(b"x-forwarded-for", b"203.0.113.10, 10.0.0.1")],
-        "client": ("127.0.0.1", 12345),
-    }
-    req = Request(scope)
-    assert main.dev_exempt_remote_address(req) == "203.0.113.10"
+    def make_req(headers=None, client=("127.0.0.1", 12345)):
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/telemetry",
+            "headers": headers or [],
+            "client": client,
+        }
+        return Request(scope)
+
+    monkeypatch.setattr(main.settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(main.settings, "TRUSTED_PROXY_HOPS", 1)
+
+    # Spoofed leftmost X-Forwarded-For must NOT be trusted or grant localhost exemption
+    req_spoofed = make_req(
+        headers=[(b"x-forwarded-for", b"127.0.0.1, 203.0.113.10")],
+        client=("10.0.0.5", 12345),
+    )
+    assert main.dev_exempt_remote_address(req_spoofed) == "203.0.113.10"
+
+    # Configurable hop count (e.g. Cloudflare + Render = 2 hops)
+    monkeypatch.setattr(main.settings, "TRUSTED_PROXY_HOPS", 2)
+    req_two_hops = make_req(
+        headers=[(b"x-forwarded-for", b"1.1.1.1, 203.0.113.10, 172.68.1.1")],
+        client=("10.0.0.5", 12345),
+    )
+    assert main.dev_exempt_remote_address(req_two_hops) == "203.0.113.10"
+
+    # X-Forwarded-For: 127.0.0.1 never grants localhost exemption even from loopback socket
+    req_hdr_loopback = make_req(
+        headers=[(b"x-forwarded-for", b"127.0.0.1")],
+        client=("127.0.0.1", 12345),
+    )
+    assert main.dev_exempt_remote_address(req_hdr_loopback) == "127.0.0.1"
+
+    # Direct loopback in development (no proxy headers) is exempted
+    req_dev_local = make_req(headers=[], client=("127.0.0.1", 12345))
+    assert main.dev_exempt_remote_address(req_dev_local) is None
+
+    # Production mode disables localhost exemption completely
+    monkeypatch.setattr(main.settings, "ENVIRONMENT", "production")
+    assert main.dev_exempt_remote_address(req_dev_local) == "127.0.0.1"
+
+def test_simulated_and_live_data_fully_separated(monkeypatch):
+    import main
+    import predictor
+
+    telegram_calls = []
+    monkeypatch.setattr(main.settings, "ADMIN_API_KEY", "secret_key_abc")
+    monkeypatch.setattr(
+        predictor,
+        "fetch_weather_forecast",
+        lambda lat, lon: {"temp": 25.0, "humidity": 50.0, "wind_speed": 3.0, "wind_dir": 270, "boundary_layer": 800},
+    )
+    monkeypatch.setattr(predictor, "dispatch_telegram_alert", lambda db, msg: telegram_calls.append(msg))
+
+    # 1. Seed live neighbors at ~50 AQI and a simulated neighbor spike at 400 AQI
+    db = TestingSessionLocal()
+    now = datetime.utcnow()
+    db.bulk_save_objects([
+        SensorTelemetry(node_id=2, pm25=30.0, pm10=60.0, co=0.8, aqi=50.0, source="live", timestamp=now),
+        SensorTelemetry(node_id=3, pm25=32.0, pm10=65.0, co=0.9, aqi=52.0, timestamp=now),
+        SensorTelemetry(node_id=2, pm25=300.0, pm10=500.0, co=5.0, aqi=400.0, source="simulated", timestamp=now + timedelta(seconds=1)),
+    ])
+    db.commit()
+    db.close()
+
+    # Live reading on node 1 at 55 AQI must validate against live neighbors only (not quarantined)
+    live_res = client.post(
+        "/api/telemetry",
+        json={"node_id": 1, "pm25": 35.0, "pm10": 65.0, "co": 0.9, "aqi": 55.0},
+        headers={"X-API-Key": "secret_key_abc"},
+    )
+    assert live_res.status_code == 201
+    assert live_res.json()["status"] == "success"
+
+    # 2. Public simulated high-AQI reading creates a simulated ticket and never sends Telegram
+    sim_res = client.post(
+        "/api/telemetry",
+        json={"node_id": 1, "pm25": 250.0, "pm10": 420.0, "co": 4.2, "aqi": 350.0},
+    )
+    assert sim_res.status_code == 201
+    assert len(telegram_calls) == 0
+
+    tickets_res = client.get("/api/tickets")
+    assert tickets_res.status_code == 200
+    sim_tickets = [t for t in tickets_res.json() if t["node_id"] == 1 and t["source"] == "simulated"]
+    assert len(sim_tickets) == 1
+    assert sim_tickets[0]["status"] == "Open"
+
+    # 3. Live low-AQI reading must NOT resolve the simulated ticket
+    live_low_res = client.post(
+        "/api/telemetry",
+        json={"node_id": 1, "pm25": 15.0, "pm10": 30.0, "co": 0.4, "aqi": 35.0},
+        headers={"X-API-Key": "secret_key_abc"},
+    )
+    assert live_low_res.status_code == 201
+    sim_tickets_after = [t for t in client.get("/api/tickets").json() if t["node_id"] == 1 and t["source"] == "simulated"]
+    assert sim_tickets_after[0]["status"] == "Open"
+
+    # 4. GET /api/forecast/{node_id} must never send Telegram
+    db = TestingSessionLocal()
+    db.add(SensorTelemetry(node_id=2, pm25=250.0, pm10=420.0, co=4.2, aqi=350.0, source="live", timestamp=datetime.utcnow() + timedelta(seconds=5)))
+    db.commit()
+    db.close()
+
+    forecast_res = client.get("/api/forecast/2")
+    assert forecast_res.status_code == 200
+    assert len(telegram_calls) == 0
+
+def test_dispatch_telegram_alert_redacts_token_on_error(monkeypatch, capsys):
+    import predictor
+    import requests as req_lib
+
+    secret_token = "999888777:SECRET_BOT_TOKEN_XYZ"
+    monkeypatch.setattr(predictor.config_settings, "TELEGRAM_BOT_TOKEN", secret_token)
+    monkeypatch.setattr(predictor.config_settings, "TELEGRAM_CHAT_ID", "123456")
+
+    def raise_conn_error(url, json=None, timeout=None):
+        raise req_lib.exceptions.ConnectionError(f"Failed to connect to {url}")
+
+    monkeypatch.setattr(predictor.requests, "post", raise_conn_error)
+
+    db = TestingSessionLocal()
+    try:
+        predictor.dispatch_telegram_alert(db, "Test alert message")
+    finally:
+        db.close()
+
+    captured_out = capsys.readouterr().out
+    assert secret_token not in captured_out
+    assert "[REDACTED]" in captured_out
+
+def test_non_ascii_api_key_returns_401_not_500(monkeypatch):
+    import main
+
+    monkeypatch.setattr(main.settings, "ADMIN_API_KEY", "ascii_secret_key")
+    # Raw Latin-1 non-ASCII header bytes (sent by curl/HTTP clients, crashes str hmac.compare_digest with 500)
+    non_ascii_headers = {b"X-API-Key": "clé-secrète".encode("latin-1")}
+
+    res = client.post("/api/settings", json={"alert_threshold_aqi": 150.0}, headers=non_ascii_headers)
+    assert res.status_code == 401
+
+    tel_res = client.post(
+        "/api/telemetry",
+        json={"node_id": 1, "pm25": 25.0, "pm10": 50.0, "co": 0.9, "aqi": 60.0},
+        headers=non_ascii_headers,
+    )
+    assert tel_res.status_code == 201
+    assert main.is_valid_admin_key("clé-secrète-🔑") is False
 
 def test_health_check():
     response = client.get("/api/health")

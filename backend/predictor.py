@@ -139,7 +139,7 @@ def run_heuristic_inference(features: np.ndarray) -> float:
     
     return float(np.clip(predicted_aqi, 10.0, 500.0))
 
-def run_aqi_forecast(db: Session, node_id: int, allow_telegram: bool = True) -> float:
+def run_aqi_forecast(db: Session, node_id: int, source: str = "live", allow_telegram: bool = True) -> float:
     """
     Core function called to calculate t+24 hour AQI forecast for a specific node.
     """
@@ -150,10 +150,11 @@ def run_aqi_forecast(db: Session, node_id: int, allow_telegram: bool = True) -> 
         
     weather = fetch_weather_forecast(node.latitude, node.longitude)
     
-    # 2. Get past 24-hour clean telemetry
+    # 2. Get past 24-hour clean telemetry isolated by source
     now = datetime.utcnow()
     telemetry_history = db.query(SensorTelemetry)\
                           .filter(SensorTelemetry.node_id == node_id)\
+                          .filter(SensorTelemetry.source == source)\
                           .filter(SensorTelemetry.timestamp >= now - timedelta(hours=24))\
                           .all()
     
@@ -177,18 +178,23 @@ def run_aqi_forecast(db: Session, node_id: int, allow_telegram: bool = True) -> 
     settings = db.query(SystemSettings).order_by(SystemSettings.id.desc()).first()
     threshold = settings.alert_threshold_aqi if settings else 150.0
 
+    effective_allow_telegram = allow_telegram and (source == "live")
     if predicted_aqi > threshold:
-        trigger_grap_ticket(db, node_id, predicted_aqi, weather, allow_telegram=allow_telegram)
+        trigger_grap_ticket(
+            db, node_id, predicted_aqi, weather, source=source, allow_telegram=effective_allow_telegram
+        )
     else:
-        # Resolve existing open tickets for this node if air quality has recovered
-        existing = db.query(AlertTicket)\
-                     .filter(AlertTicket.node_id == node_id)\
-                     .filter(AlertTicket.status == "Open")\
-                     .first()
-        if existing:
-            existing.status = "Resolved"
+        # Resolve existing open tickets for this node and source if air quality has recovered
+        existing_tickets = db.query(AlertTicket)\
+                             .filter(AlertTicket.node_id == node_id)\
+                             .filter(AlertTicket.source == source)\
+                             .filter(AlertTicket.status == "Open")\
+                             .all()
+        if existing_tickets:
+            for existing in existing_tickets:
+                existing.status = "Resolved"
             db.commit()
-            print(f"✅ Clean Air Action Plan Ticket Resolved | Node {node_id} - Predicted AQI: {predicted_aqi:.2f} is under threshold {threshold}")
+            print(f"✅ Clean Air Action Plan Ticket Resolved | Node {node_id} ({source}) - Predicted AQI: {predicted_aqi:.2f} is under threshold {threshold}")
 
     return round(predicted_aqi, 2)
 
@@ -217,7 +223,14 @@ def generate_grap_message_gemini(forecasted_aqi: float, severity: str, area_name
         print(f"⚠️ Gemini API request failed ({e}). Using standard message fallback.")
         return f"Forecasted AQI for {area_name} is {forecasted_aqi:.1f} ({severity}). Actions: Sprinkling water on local dusty lanes and monitoring traffic corridors."
 
-def trigger_grap_ticket(db: Session, node_id: int, forecasted_aqi: float, weather: dict, allow_telegram: bool = True):
+def trigger_grap_ticket(
+    db: Session,
+    node_id: int,
+    forecasted_aqi: float,
+    weather: dict,
+    source: str = "live",
+    allow_telegram: bool = True,
+):
     """
     Generates a clean air action plan ticket in the database.
     """
@@ -241,9 +254,10 @@ def trigger_grap_ticket(db: Session, node_id: int, forecasted_aqi: float, weathe
     # Generate description with Gemini AI (fallback to standard if offline)
     msg = generate_grap_message_gemini(forecasted_aqi, severity, area_name, weather)
 
-    # Avoid duplicate open tickets for same node
+    # Avoid duplicate open tickets for same node and source
     existing = db.query(AlertTicket)\
                  .filter(AlertTicket.node_id == node_id)\
+                 .filter(AlertTicket.source == source)\
                  .filter(AlertTicket.status == "Open")\
                  .first()
     if not existing:
@@ -252,13 +266,14 @@ def trigger_grap_ticket(db: Session, node_id: int, forecasted_aqi: float, weathe
             severity=severity,
             message=msg,
             status="Open",
+            source=source,
             timestamp=datetime.utcnow()
         )
         db.add(new_ticket)
         db.commit()
-        print(f"⚠️ Clean Air Action Ticket Created | Node {node_id} - Forecasted AQI: {forecasted_aqi:.2f} ({severity})")
+        print(f"⚠️ Clean Air Action Ticket Created | Node {node_id} ({source}) - Forecasted AQI: {forecasted_aqi:.2f} ({severity})")
         
-        if allow_telegram:
+        if allow_telegram and source == "live":
             dispatch_telegram_alert(db, msg)
 
 def dispatch_telegram_alert(db: Session, message: str):
@@ -280,9 +295,11 @@ def dispatch_telegram_alert(db: Session, message: str):
             if response.status_code == 200:
                 print("📢 Telegram alert successfully dispatched.")
             else:
-                print(f"⚠️ Telegram Bot API returned status code {response.status_code}: {response.text}")
+                safe_text = response.text.replace(bot_token, "[REDACTED]")
+                print(f"⚠️ Telegram Bot API returned status code {response.status_code}: {safe_text}")
         except Exception as e:
-            print(f"❌ Failed to dispatch Telegram alert: {e}")
+            safe_err = str(e).replace(bot_token, "[REDACTED]")
+            print(f"❌ Failed to dispatch Telegram alert ({type(e).__name__}): {safe_err}")
     else:
         print("ℹ️ Telegram credentials not configured. Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID environment variables to enable live alerts.")
         print(f"📢 [Logged Alert] -> {message}")

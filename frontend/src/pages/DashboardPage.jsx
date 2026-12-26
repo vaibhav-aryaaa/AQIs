@@ -84,11 +84,27 @@ export default function DashboardPage({ feed }) {
   const handleSyncLiveData = async () => {
     setSyncing(true);
     try {
-      const response = await fetch(`${API_BASE}/api/sync`, { method: 'POST' });
+      let adminKey = sessionStorage.getItem('smartaqi_admin_key') || '';
+      let response = await fetch(`${API_BASE}/api/sync`, {
+        method: 'POST',
+        headers: adminKey ? { 'X-API-Key': adminKey } : {}
+      });
+      if (response.status === 401) {
+        const entered = window.prompt('Enter Admin API Key to sync live data:');
+        if (entered) {
+          sessionStorage.setItem('smartaqi_admin_key', entered);
+          response = await fetch(`${API_BASE}/api/sync`, {
+            method: 'POST',
+            headers: { 'X-API-Key': entered }
+          });
+        }
+      }
       const data = await response.json();
       console.log('Sync response:', data);
-      await fetchData();
-      await fetchHistory(selectedNodeId);
+      if (response.ok) {
+        await fetchData();
+        await fetchHistory(selectedNodeId);
+      }
     } catch (err) {
       console.error('Failed to sync live data:', err);
     } finally {

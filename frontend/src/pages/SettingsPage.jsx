@@ -5,6 +5,7 @@ const API_BASE = import.meta.env.VITE_API_URL || '';
 
 export default function SettingsPage() {
   const [threshold, setThreshold] = useState(150);
+  const [adminKey, setAdminKey] = useState(() => sessionStorage.getItem('smartaqi_admin_key') || '');
   
   const [loading, setLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null);
@@ -28,9 +29,17 @@ export default function SettingsPage() {
     setSaveStatus(null);
     
     try {
+      if (adminKey) {
+        sessionStorage.setItem('smartaqi_admin_key', adminKey);
+      } else {
+        sessionStorage.removeItem('smartaqi_admin_key');
+      }
       const response = await fetch(`${API_BASE}/api/settings`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(adminKey ? { 'X-API-Key': adminKey } : {})
+        },
         body: JSON.stringify({
           alert_threshold_aqi: parseFloat(threshold)
         })
@@ -38,6 +47,8 @@ export default function SettingsPage() {
       
       if (response.ok) {
         setSaveStatus({ status: 'success', message: 'Settings saved and updated successfully!' });
+      } else if (response.status === 401) {
+        setSaveStatus({ status: 'error', message: 'Unauthorized: Enter a valid Admin API Key.' });
       } else {
         setSaveStatus({ status: 'error', message: 'Failed to update system settings.' });
       }
@@ -97,6 +108,28 @@ export default function SettingsPage() {
           </div>
 
           <form onSubmit={handleSaveSettings} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+            {/* Admin API Key */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: 'var(--text-primary)' }}>
+                Admin API Key (X-API-Key)
+              </label>
+              <input
+                type="password"
+                placeholder="Enter admin key (stored in session only)"
+                value={adminKey}
+                onChange={(e) => setAdminKey(e.target.value)}
+                style={{
+                  background: 'var(--bg-primary)',
+                  border: '1px solid var(--border-primary)',
+                  borderRadius: '10px',
+                  padding: '12px',
+                  color: 'var(--text-primary)',
+                  fontSize: '0.9rem',
+                  outline: 'none'
+                }}
+              />
+            </div>
+
             {/* Alert Threshold AQI */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <label style={{ fontSize: '0.85rem', fontWeight: 'bold', color: 'var(--text-primary)' }}>

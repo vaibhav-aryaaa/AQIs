@@ -144,7 +144,9 @@ def test_get_tickets():
     assert len(data) == 1
     assert data[0]["message"] == "Test warning details"
 
-def test_settings_endpoints():
+def test_settings_endpoints(monkeypatch):
+    import main
+
     # Test GET settings default value (must not expose Telegram credentials)
     response = client.get("/api/settings")
     assert response.status_code == 200
@@ -153,12 +155,22 @@ def test_settings_endpoints():
     assert "telegram_chat_id" not in data
     assert data["alert_threshold_aqi"] == 150.0
 
-    # Test POST settings validation (0-500 range)
-    assert client.post("/api/settings", json={"alert_threshold_aqi": -5}).status_code == 422
-    assert client.post("/api/settings", json={"alert_threshold_aqi": 501}).status_code == 422
+    # Fail closed when ADMIN_API_KEY is unset
+    monkeypatch.setattr(main.settings, "ADMIN_API_KEY", "")
+    assert client.post("/api/settings", json={"alert_threshold_aqi": 180.0}, headers={"X-API-Key": "anything"}).status_code == 401
+
+    monkeypatch.setattr(main.settings, "ADMIN_API_KEY", "test_admin_key")
+    # Unauthenticated / wrong key rejected with 401
+    assert client.post("/api/settings", json={"alert_threshold_aqi": 180.0}).status_code == 401
+    assert client.post("/api/settings", json={"alert_threshold_aqi": 180.0}, headers={"X-API-Key": "wrong"}).status_code == 401
+
+    # Test POST settings validation (0-500 range) with valid key
+    headers = {"X-API-Key": "test_admin_key"}
+    assert client.post("/api/settings", json={"alert_threshold_aqi": -5}, headers=headers).status_code == 422
+    assert client.post("/api/settings", json={"alert_threshold_aqi": 501}, headers=headers).status_code == 422
 
     # Test POST settings valid update
-    post_res = client.post("/api/settings", json={"alert_threshold_aqi": 180.0})
+    post_res = client.post("/api/settings", json={"alert_threshold_aqi": 180.0}, headers=headers)
     assert post_res.status_code == 200
     
     # Verify values are updated and credentials are still absent
@@ -168,6 +180,79 @@ def test_settings_endpoints():
     assert "telegram_bot_token" not in updated_data
     assert "telegram_chat_id" not in updated_data
     assert updated_data["alert_threshold_aqi"] == 180.0
+
+def test_protected_write_endpoints_require_api_key(monkeypatch):
+    import main
+
+    # Fail closed when ADMIN_API_KEY is unset
+    monkeypatch.setattr(main.settings, "ADMIN_API_KEY", "")
+    for route, body in [
+        ("/api/settings", {"alert_threshold_aqi": 150.0}),
+        ("/api/sync", None),
+        ("/api/simulate/random-anomaly", None),
+    ]:
+        res = client.post(route, json=body) if body is not None else client.post(route)
+        assert res.status_code == 401
+
+    # Reject missing or wrong X-API-Key when ADMIN_API_KEY is set
+    monkeypatch.setattr(main.settings, "ADMIN_API_KEY", "secret_key_abc")
+    for route, body in [
+        ("/api/settings", {"alert_threshold_aqi": 150.0}),
+        ("/api/sync", None),
+        ("/api/simulate/random-anomaly", None),
+    ]:
+        res_no_key = client.post(route, json=body) if body is not None else client.post(route)
+        assert res_no_key.status_code == 401
+        res_wrong_key = (
+            client.post(route, json=body, headers={"X-API-Key": "wrong_key"})
+            if body is not None
+            else client.post(route, headers={"X-API-Key": "wrong_key"})
+        )
+        assert res_wrong_key.status_code == 401
+
+    # Valid key succeeds on protected route
+    res_ok = client.post("/api/simulate/random-anomaly", headers={"X-API-Key": "secret_key_abc"})
+    assert res_ok.status_code == 201
+
+def test_public_telemetry_is_simulated_and_never_sends_telegram(monkeypatch):
+    import main
+    import predictor
+
+    telegram_calls = []
+    monkeypatch.setattr(main.settings, "ADMIN_API_KEY", "secret_key_abc")
+    monkeypatch.setattr(
+        predictor,
+        "fetch_weather_forecast",
+        lambda lat, lon: {"temp": 25.0, "humidity": 50.0, "wind_speed": 3.0, "wind_dir": 270, "boundary_layer": 800},
+    )
+    monkeypatch.setattr(predictor, "dispatch_telegram_alert", lambda db, msg: telegram_calls.append(msg))
+
+    # Public demo telemetry (no key) -> stored as simulated, never sends Telegram
+    public_res = client.post("/api/telemetry", json={"node_id": 1, "pm25": 250.0, "pm10": 420.0, "co": 4.2, "aqi": 350.0})
+    assert public_res.status_code == 201
+    assert len(telegram_calls) == 0
+
+    db = TestingSessionLocal()
+    try:
+        latest_public = db.query(SensorTelemetry).order_by(SensorTelemetry.id.desc()).first()
+        assert latest_public.source == "simulated"
+    finally:
+        db.close()
+
+    # Authenticated telemetry (valid key) -> stored as live
+    admin_res = client.post(
+        "/api/telemetry",
+        json={"node_id": 2, "pm25": 25.0, "pm10": 50.0, "co": 0.9, "aqi": 60.0},
+        headers={"X-API-Key": "secret_key_abc"},
+    )
+    assert admin_res.status_code == 201
+
+    db = TestingSessionLocal()
+    try:
+        latest_admin = db.query(SensorTelemetry).order_by(SensorTelemetry.id.desc()).first()
+        assert latest_admin.source == "live"
+    finally:
+        db.close()
 
 def test_telegram_alert_uses_env_without_markdown(monkeypatch):
     import predictor
@@ -246,6 +331,20 @@ def test_ingest_rate_limiting(monkeypatch):
     responses = [client.post("/api/telemetry", json=payload) for _ in range(100)]
     status_codes = [r.status_code for r in responses]
     assert 429 in status_codes
+
+def test_rate_limit_uses_x_forwarded_for():
+    import main
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/telemetry",
+        "headers": [(b"x-forwarded-for", b"203.0.113.10, 10.0.0.1")],
+        "client": ("127.0.0.1", 12345),
+    }
+    req = Request(scope)
+    assert main.dev_exempt_remote_address(req) == "203.0.113.10"
 
 def test_health_check():
     response = client.get("/api/health")

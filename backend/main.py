@@ -1,11 +1,12 @@
 import os
+import hmac
 import logging
 import asyncio
 import random
 import requests
-from typing import List
+from typing import List, Optional
 from datetime import datetime, timedelta
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Request
+from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -15,13 +16,30 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 def dev_exempt_remote_address(request: Request):
-    # Exclude localhost/loopback from rate limiting in local development
-    client_ip = get_remote_address(request)
+    # Extract real client IP behind Render/Cloudflare proxy, exempting local loopback
+    forwarded_for = request.headers.get("X-Forwarded-For")
+    if forwarded_for:
+        client_ip = forwarded_for.split(",")[0].strip()
+    else:
+        client_ip = request.headers.get("X-Real-IP") or get_remote_address(request)
     if client_ip in ("127.0.0.1", "localhost", "::1"):
         return None
     return client_ip
 
 limiter = Limiter(key_func=dev_exempt_remote_address)
+
+def is_valid_admin_key(x_api_key: Optional[str]) -> bool:
+    expected = settings.ADMIN_API_KEY
+    if not expected or not x_api_key:
+        return False
+    return hmac.compare_digest(x_api_key, expected)
+
+def require_admin_key(x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
+    if not is_valid_admin_key(x_api_key):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing X-API-Key",
+        )
 
 
 from db import SessionLocal, init_db, SensorNode, SensorTelemetry, TelemetryAnomaly, AlertTicket, SystemSettings
@@ -46,7 +64,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Setup CORS Middleware
-origins = settings.CORS_ORIGINS.split(",")
+origins = [o.strip() for o in settings.CORS_ORIGINS.split(",") if o.strip()]
 if "*" in origins:
     app.add_middleware(
         CORSMiddleware,
@@ -282,7 +300,12 @@ async def websocket_endpoint(websocket: WebSocket):
     except WebSocketDisconnect:
         manager.disconnect(websocket)
 
-async def process_telemetry_payload(payload: TelemetrySchema, db: Session):
+async def process_telemetry_payload(
+    payload: TelemetrySchema,
+    db: Session,
+    source: str = "live",
+    allow_telegram: bool = True,
+):
     # 1. Verify node exists
     node = db.query(SensorNode).filter(SensorNode.id == payload.node_id).first()
     if not node:
@@ -340,12 +363,13 @@ async def process_telemetry_payload(payload: TelemetrySchema, db: Session):
         pm10=payload.pm10,
         co=payload.co,
         aqi=payload.aqi,
+        source=source,
         timestamp=datetime.utcnow()
     )
     db.add(telemetry_record)
     db.commit()
     
-    logger.info(f"Telemetry ingested successfully for Node {payload.node_id}.")
+    logger.info(f"Telemetry ingested successfully for Node {payload.node_id} (source={source}).")
 
     # Broadcast clean telemetry reading over WebSockets
     await manager.broadcast({
@@ -357,12 +381,13 @@ async def process_telemetry_payload(payload: TelemetrySchema, db: Session):
             "pm10": payload.pm10,
             "co": payload.co,
             "aqi": payload.aqi,
+            "source": source,
             "timestamp": telemetry_record.timestamp.isoformat()
         }
     })
     
     # Recalculate forecast and trigger/resolve GRAP tickets for this node immediately
-    await run_forecast_and_broadcast_tickets(payload.node_id, db)
+    await run_forecast_and_broadcast_tickets(payload.node_id, db, allow_telegram=allow_telegram)
     
     return {
         "status": "success",
@@ -371,11 +396,18 @@ async def process_telemetry_payload(payload: TelemetrySchema, db: Session):
 
 @app.post("/api/telemetry", status_code=status.HTTP_201_CREATED)
 @limiter.limit("60/minute")
-async def ingest_telemetry(request: Request, payload: TelemetrySchema, db: Session = Depends(get_db)):
-    logger.info(f"Received telemetry payload for Node {payload.node_id}: AQI={payload.aqi}, CO={payload.co}")
-    return await process_telemetry_payload(payload, db)
+async def ingest_telemetry(
+    request: Request,
+    payload: TelemetrySchema,
+    db: Session = Depends(get_db),
+    x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
+):
+    is_admin = is_valid_admin_key(x_api_key)
+    source = "live" if is_admin else "simulated"
+    logger.info(f"Received telemetry payload for Node {payload.node_id}: AQI={payload.aqi}, CO={payload.co}, source={source}")
+    return await process_telemetry_payload(payload, db, source=source, allow_telegram=is_admin)
 
-@app.post("/api/simulate/random-anomaly", status_code=status.HTTP_201_CREATED)
+@app.post("/api/simulate/random-anomaly", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_admin_key)])
 async def simulate_random_anomaly(db: Session = Depends(get_db)):
     nodes = db.query(SensorNode).all()
     if not nodes:
@@ -416,6 +448,7 @@ def get_current_telemetry(db: Session = Depends(get_db)):
                 "pm10": latest.pm10,
                 "co": latest.co,
                 "aqi": latest.aqi,
+                "source": latest.source,
                 "timestamp": latest.timestamp
             })
         else:
@@ -450,13 +483,13 @@ def get_tickets(db: Session = Depends(get_db)):
         })
     return result
 
-async def run_forecast_and_broadcast_tickets(node_id: int, db: Session):
+async def run_forecast_and_broadcast_tickets(node_id: int, db: Session, allow_telegram: bool = True):
     # Track open tickets before
     pre_open = {t.id: t for t in db.query(AlertTicket).filter(AlertTicket.status == "Open").all()}
     
     # Recalculate forecast
     try:
-        forecasted_aqi = run_aqi_forecast(db, node_id)
+        forecasted_aqi = run_aqi_forecast(db, node_id, allow_telegram=allow_telegram)
     except Exception as e:
         logger.error(f"Error running forecast: {e}")
         return None
@@ -564,7 +597,7 @@ def get_settings(db: Session = Depends(get_db)):
         "alert_threshold_aqi": settings.alert_threshold_aqi
     }
 
-@app.post("/api/settings")
+@app.post("/api/settings", dependencies=[Depends(require_admin_key)])
 def save_settings(payload: SettingsSchema, db: Session = Depends(get_db)):
     settings = db.query(SystemSettings).order_by(SystemSettings.id.desc()).first()
     if not settings:
@@ -578,7 +611,7 @@ def save_settings(payload: SettingsSchema, db: Session = Depends(get_db)):
     logger.info("System settings updated successfully.")
     return {"status": "success", "message": "Settings updated successfully."}
 
-@app.post("/api/sync")
+@app.post("/api/sync", dependencies=[Depends(require_admin_key)])
 async def force_sync(db: Session = Depends(get_db)):
     logger.info("Manual force sync requested for live OpenAQ data.")
     try:

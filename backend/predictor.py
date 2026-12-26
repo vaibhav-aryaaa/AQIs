@@ -139,7 +139,7 @@ def run_heuristic_inference(features: np.ndarray) -> float:
     
     return float(np.clip(predicted_aqi, 10.0, 500.0))
 
-def run_aqi_forecast(db: Session, node_id: int) -> float:
+def run_aqi_forecast(db: Session, node_id: int, allow_telegram: bool = True) -> float:
     """
     Core function called to calculate t+24 hour AQI forecast for a specific node.
     """
@@ -178,7 +178,7 @@ def run_aqi_forecast(db: Session, node_id: int) -> float:
     threshold = settings.alert_threshold_aqi if settings else 150.0
 
     if predicted_aqi > threshold:
-        trigger_grap_ticket(db, node_id, predicted_aqi, weather)
+        trigger_grap_ticket(db, node_id, predicted_aqi, weather, allow_telegram=allow_telegram)
     else:
         # Resolve existing open tickets for this node if air quality has recovered
         existing = db.query(AlertTicket)\
@@ -217,7 +217,7 @@ def generate_grap_message_gemini(forecasted_aqi: float, severity: str, area_name
         print(f"⚠️ Gemini API request failed ({e}). Using standard message fallback.")
         return f"Forecasted AQI for {area_name} is {forecasted_aqi:.1f} ({severity}). Actions: Sprinkling water on local dusty lanes and monitoring traffic corridors."
 
-def trigger_grap_ticket(db: Session, node_id: int, forecasted_aqi: float, weather: dict):
+def trigger_grap_ticket(db: Session, node_id: int, forecasted_aqi: float, weather: dict, allow_telegram: bool = True):
     """
     Generates a clean air action plan ticket in the database.
     """
@@ -258,7 +258,8 @@ def trigger_grap_ticket(db: Session, node_id: int, forecasted_aqi: float, weathe
         db.commit()
         print(f"⚠️ Clean Air Action Ticket Created | Node {node_id} - Forecasted AQI: {forecasted_aqi:.2f} ({severity})")
         
-        dispatch_telegram_alert(db, msg)
+        if allow_telegram:
+            dispatch_telegram_alert(db, msg)
 
 def dispatch_telegram_alert(db: Session, message: str):
     """

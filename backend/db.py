@@ -37,6 +37,7 @@ class SensorTelemetry(Base):
     pm10 = Column(Float, nullable=False)
     co = Column(Float, nullable=False)
     aqi = Column(Float, nullable=False)
+    source = Column(String, nullable=False, default="live")
     timestamp = Column(DateTime, default=datetime.utcnow, index=True)
 
     node = relationship("SensorNode", back_populates="telemetry")

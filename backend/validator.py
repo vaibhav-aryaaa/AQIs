@@ -26,7 +26,7 @@ def haversine(lon1, lat1, lon2, lat2):
     r = 6371 # Radius of earth in kilometers
     return c * r
 
-def validate_spatial_consistency(db: Session, node_id: int, candidate_aqi: float, candidate_co: float) -> tuple[bool, str]:
+def validate_spatial_consistency(db: Session, node_id: int, candidate_aqi: float, candidate_co: float, source: str = "live") -> tuple[bool, str]:
     """
     Validates if the node's reading is consistent with its geographical neighbors within a 2 km radius.
     Flags as anomaly if the candidate reading deviates by more than 3 standard deviations (or absolute limits).
@@ -60,6 +60,7 @@ def validate_spatial_consistency(db: Session, node_id: int, candidate_aqi: float
         for n_id in neighbor_ids:
             latest = db.query(SensorTelemetry)\
                        .filter(SensorTelemetry.node_id == n_id)\
+                       .filter(SensorTelemetry.source == source)\
                        .order_by(SensorTelemetry.timestamp.desc())\
                        .first()
             if latest and latest.timestamp >= time_limit:

@@ -64,6 +64,7 @@ class AlertTicket(Base):
     severity = Column(String, nullable=False)  # e.g., Moderate, Poor, Severe
     message = Column(String, nullable=False)   # Actionable advice / ticket details
     status = Column(String, default="Open")    # Open, In-Progress, Resolved
+    source = Column(String, nullable=False, default="live")
     timestamp = Column(DateTime, default=datetime.utcnow)
 
     node = relationship("SensorNode", back_populates="tickets")

@@ -6,6 +6,8 @@ class Settings(BaseSettings):
     TELEGRAM_BOT_TOKEN: str = ""
     TELEGRAM_CHAT_ID: str = ""
     ADMIN_API_KEY: str = ""
+    ENVIRONMENT: str = "development"
+    TRUSTED_PROXY_HOPS: int = 1
     CORS_ORIGINS: str = "http://localhost:3000"
     MODEL_PATH: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "aqi_predictor.pkl")
     GEMINI_API_KEY: str = ""

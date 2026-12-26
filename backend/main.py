@@ -16,15 +16,25 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 def dev_exempt_remote_address(request: Request):
-    # Extract real client IP behind Render/Cloudflare proxy, exempting local loopback
+    direct_ip = get_remote_address(request)
     forwarded_for = request.headers.get("X-Forwarded-For")
-    if forwarded_for:
-        client_ip = forwarded_for.split(",")[0].strip()
-    else:
-        client_ip = request.headers.get("X-Real-IP") or get_remote_address(request)
-    if client_ip in ("127.0.0.1", "localhost", "::1"):
+
+    # Localhost exemption is dev-only and NEVER granted by proxy headers
+    if (
+        settings.ENVIRONMENT.lower() != "production"
+        and not forwarded_for
+        and direct_ip in ("127.0.0.1", "localhost", "::1")
+    ):
         return None
-    return client_ip
+
+    hops = settings.TRUSTED_PROXY_HOPS
+    if forwarded_for and hops > 0:
+        ips = [ip.strip() for ip in forwarded_for.split(",") if ip.strip()]
+        if ips:
+            idx = max(0, len(ips) - hops)
+            return ips[idx]
+
+    return direct_ip
 
 limiter = Limiter(key_func=dev_exempt_remote_address)
 
@@ -32,7 +42,7 @@ def is_valid_admin_key(x_api_key: Optional[str]) -> bool:
     expected = settings.ADMIN_API_KEY
     if not expected or not x_api_key:
         return False
-    return hmac.compare_digest(x_api_key, expected)
+    return hmac.compare_digest(x_api_key.encode("utf-8"), expected.encode("utf-8"))
 
 def require_admin_key(x_api_key: Optional[str] = Header(default=None, alias="X-API-Key")):
     if not is_valid_admin_key(x_api_key):
@@ -315,9 +325,9 @@ async def process_telemetry_payload(
             detail=f"Sensor node with id {payload.node_id} does not exist"
         )
 
-    # 2. Run Spatial consistency checks
+    # 2. Run Spatial consistency checks (isolated by source)
     is_valid, validation_msg = validate_spatial_consistency(
-        db, payload.node_id, payload.aqi, payload.co
+        db, payload.node_id, payload.aqi, payload.co, source=source
     )
 
     if not is_valid:
@@ -387,7 +397,9 @@ async def process_telemetry_payload(
     })
     
     # Recalculate forecast and trigger/resolve GRAP tickets for this node immediately
-    await run_forecast_and_broadcast_tickets(payload.node_id, db, allow_telegram=allow_telegram)
+    await run_forecast_and_broadcast_tickets(
+        payload.node_id, db, source=source, allow_telegram=allow_telegram
+    )
     
     return {
         "status": "success",
@@ -479,23 +491,41 @@ def get_tickets(db: Session = Depends(get_db)):
             "severity": t.severity,
             "message": t.message,
             "status": t.status,
+            "source": t.source,
             "timestamp": t.timestamp.isoformat() + 'Z'
         })
     return result
 
-async def run_forecast_and_broadcast_tickets(node_id: int, db: Session, allow_telegram: bool = True):
+async def run_forecast_and_broadcast_tickets(
+    node_id: int,
+    db: Session,
+    source: str = "live",
+    allow_telegram: bool = True,
+):
     # Track open tickets before
-    pre_open = {t.id: t for t in db.query(AlertTicket).filter(AlertTicket.status == "Open").all()}
+    pre_open = {
+        t.id: t
+        for t in db.query(AlertTicket)
+        .filter(AlertTicket.status == "Open", AlertTicket.source == source)
+        .all()
+    }
     
     # Recalculate forecast
     try:
-        forecasted_aqi = run_aqi_forecast(db, node_id, allow_telegram=allow_telegram)
+        forecasted_aqi = run_aqi_forecast(
+            db, node_id, source=source, allow_telegram=(allow_telegram and source == "live")
+        )
     except Exception as e:
         logger.error(f"Error running forecast: {e}")
         return None
 
     # Track open tickets after
-    post_open = {t.id: t for t in db.query(AlertTicket).filter(AlertTicket.status == "Open").all()}
+    post_open = {
+        t.id: t
+        for t in db.query(AlertTicket)
+        .filter(AlertTicket.status == "Open", AlertTicket.source == source)
+        .all()
+    }
 
     # 1. Detect newly created tickets
     for t_id, ticket in post_open.items():
@@ -511,6 +541,7 @@ async def run_forecast_and_broadcast_tickets(node_id: int, db: Session, allow_te
                     "severity": ticket.severity,
                     "message": ticket.message,
                     "status": ticket.status,
+                    "source": ticket.source,
                     "timestamp": ticket.timestamp.isoformat() + 'Z'
                 }
             })
@@ -531,6 +562,7 @@ async def run_forecast_and_broadcast_tickets(node_id: int, db: Session, allow_te
                         "severity": updated_ticket.severity,
                         "message": updated_ticket.message,
                         "status": updated_ticket.status,
+                        "source": updated_ticket.source,
                         "timestamp": updated_ticket.timestamp.isoformat() + 'Z'
                     }
                 })
@@ -547,7 +579,9 @@ async def get_node_forecast(node_id: int, db: Session = Depends(get_db)):
             detail=f"Sensor node with ID {node_id} does not exist"
         )
     
-    forecasted_aqi = await run_forecast_and_broadcast_tickets(node_id, db)
+    forecasted_aqi = await run_forecast_and_broadcast_tickets(
+        node_id, db, source="live", allow_telegram=False
+    )
     if forecasted_aqi is None:
         forecasted_aqi = 100.0
         

@@ -18,6 +18,7 @@ function ScrollToTop() {
 export default function App() {
   const [anomalyAlert, setAnomalyAlert] = useState(null);
   const [feed, setFeed] = useState([]);
+  const [wsStatus, setWsStatus] = useState('connecting');
   
   // Theme state persisted in localStorage
   const [theme, setTheme] = useState(() => {
@@ -110,40 +111,75 @@ export default function App() {
     }
     
     console.log('Global App connecting to WebSocket:', wsUrl);
-    const socket = new WebSocket(wsUrl);
+    let isMounted = true;
+    let retryCount = 0;
+    let reconnectTimer = null;
+    let socket = null;
 
-    socket.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data);
-        console.log('Global WebSocket message received:', msg);
+    const connect = () => {
+      if (!isMounted) return;
+      setWsStatus(retryCount > 0 ? 'reconnecting' : 'connecting');
 
-        // Update global feed state
-        const feedMsg = {
-          type: msg.type,
-          data: msg.data,
-          timestamp: new Date().toISOString()
-        };
-        setFeed((prevFeed) => [feedMsg, ...prevFeed].slice(0, 20));
+      socket = new WebSocket(wsUrl);
 
-        // Dispatch a custom event to notify mounted page components
-        window.dispatchEvent(new CustomEvent('smartaqi-ws-message', { detail: msg }));
-
-        if (msg.type === 'anomaly') {
-          console.log('Global anomaly received:', msg.data);
-          setAnomalyAlert(msg.data);
-          setTimeout(() => setAnomalyAlert(null), 8000);
+      socket.onopen = () => {
+        if (!isMounted) {
+          socket.close();
+          return;
         }
-      } catch (err) {
-        console.error('Error parsing global websocket message:', err);
-      }
+        retryCount = 0;
+        setWsStatus('connected');
+        console.log('Global WebSocket connected.');
+      };
+
+      socket.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          console.log('Global WebSocket message received:', msg);
+
+          // Update global feed state
+          const feedMsg = {
+            type: msg.type,
+            data: msg.data,
+            timestamp: new Date().toISOString()
+          };
+          setFeed((prevFeed) => [feedMsg, ...prevFeed].slice(0, 20));
+
+          // Dispatch a custom event to notify mounted page components
+          window.dispatchEvent(new CustomEvent('smartaqi-ws-message', { detail: msg }));
+
+          if (msg.type === 'anomaly') {
+            console.log('Global anomaly received:', msg.data);
+            setAnomalyAlert(msg.data);
+            setTimeout(() => setAnomalyAlert(null), 8000);
+          }
+        } catch (err) {
+          console.error('Error parsing global websocket message:', err);
+        }
+      };
+
+      socket.onerror = () => {
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.close();
+        }
+      };
+
+      socket.onclose = () => {
+        if (!isMounted) return;
+        setWsStatus('reconnecting');
+        const delayMs = Math.min(30000, 1000 * Math.pow(2, retryCount));
+        retryCount += 1;
+        console.log(`Global WebSocket closed. Reconnecting in ${delayMs}ms...`);
+        reconnectTimer = setTimeout(connect, delayMs);
+      };
     };
 
-    socket.onclose = () => {
-      console.log('Global WebSocket connection closed.');
-    };
+    connect();
 
     return () => {
-      socket.close();
+      isMounted = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (socket) socket.close();
     };
   }, []);
 
@@ -225,8 +261,26 @@ export default function App() {
             userSelect: 'none'
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span className="status-dot"></span>
-              <span style={{ color: 'var(--text-secondary)' }}>System Active</span>
+              <span
+                className="status-dot"
+                style={
+                  wsStatus === 'connected'
+                    ? undefined
+                    : {
+                        background: wsStatus === 'disconnected' ? '#ef4444' : '#f59e0b',
+                        boxShadow: `0 0 8px ${wsStatus === 'disconnected' ? '#ef4444' : '#f59e0b'}`
+                      }
+                }
+              ></span>
+              <span style={{ color: 'var(--text-secondary)' }}>
+                {wsStatus === 'connected'
+                  ? 'System Active'
+                  : wsStatus === 'reconnecting'
+                    ? 'Reconnecting...'
+                    : wsStatus === 'connecting'
+                      ? 'Connecting...'
+                      : 'Disconnected'}
+              </span>
             </div>
             <div style={{ width: '1px', height: '14px', background: 'var(--border-primary)' }}></div>
             <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', color: 'var(--text-primary)' }}>

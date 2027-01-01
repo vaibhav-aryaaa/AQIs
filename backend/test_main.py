@@ -489,6 +489,68 @@ def test_non_ascii_api_key_returns_401_not_500(monkeypatch):
     assert tel_res.status_code == 201
     assert main.is_valid_admin_key("clé-secrète-🔑") is False
 
+def test_websocket_upgrade_returns_101_on_uvicorn(tmp_path):
+    import base64
+    import os
+    import socket
+    import subprocess
+    import sys
+    import time
+    import requests as req_lib
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    backend_dir = os.path.dirname(os.path.abspath(__file__))
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite:///{tmp_path / 'ws_test.db'}"
+
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "main:app", "--host", "127.0.0.1", "--port", str(port)],
+        cwd=backend_dir,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                r = req_lib.get(f"http://127.0.0.1:{port}/api/health", timeout=1)
+                if r.status_code == 200:
+                    break
+            except Exception:
+                time.sleep(0.2)
+        else:
+            stdout, stderr = proc.communicate(timeout=2)
+            raise AssertionError(f"uvicorn did not become healthy: {stderr.decode(errors='replace')}")
+
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        upgrade_req = (
+            f"GET /api/ws HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n"
+            f"\r\n"
+        ).encode("ascii")
+
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as ws_sock:
+            ws_sock.sendall(upgrade_req)
+            resp = ws_sock.recv(1024).decode("ascii", errors="replace")
+
+        status_line = resp.splitlines()[0]
+        assert "101" in status_line, f"Expected 101 Switching Protocols, got: {status_line}"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
 def test_health_check():
     response = client.get("/api/health")
     assert response.status_code == 200

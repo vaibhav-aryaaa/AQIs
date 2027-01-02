@@ -312,6 +312,41 @@ def test_get_telemetry_history():
     response_404 = client.get("/api/telemetry/history/999")
     assert response_404.status_code == 404
 
+    # Hours must be capped at 1-168
+    assert client.get("/api/telemetry/history/1?hours=1000000000000").status_code == 422
+    assert client.get("/api/telemetry/history/1?hours=0").status_code == 422
+    assert client.get("/api/telemetry/history/1?hours=169").status_code == 422
+
+def test_all_api_and_ws_timestamps_are_utc_aware(monkeypatch):
+    import predictor
+
+    monkeypatch.setattr(
+        predictor,
+        "fetch_weather_forecast",
+        lambda lat, lon: {"temp": 25.0, "humidity": 50.0, "wind_speed": 3.0, "wind_dir": 270, "boundary_layer": 800},
+    )
+
+    with client.websocket_connect("/api/ws") as ws:
+        res = client.post("/api/telemetry", json={"node_id": 1, "pm25": 30.0, "pm10": 60.0, "co": 0.9, "aqi": 55.0})
+        assert res.status_code == 201
+        ws_msg = ws.receive_json()
+        assert ws_msg["type"] == "telemetry"
+        ws_ts = ws_msg["data"]["timestamp"]
+        assert ws_ts.endswith("Z")
+        assert datetime.fromisoformat(ws_ts).tzinfo is not None
+
+    current_res = client.get("/api/telemetry/current")
+    assert current_res.status_code == 200
+    node1 = next(item for item in current_res.json() if item["node_id"] == 1)
+    assert node1["timestamp"].endswith("Z")
+    assert datetime.fromisoformat(node1["timestamp"]).tzinfo is not None
+
+    forecast_res = client.get("/api/forecast/1")
+    assert forecast_res.status_code == 200
+    f_ts = forecast_res.json()["forecast_timestamp"]
+    assert f_ts.endswith("Z")
+    assert datetime.fromisoformat(f_ts).tzinfo is not None
+
 def test_ingest_rate_limiting(monkeypatch):
     import main
     import predictor

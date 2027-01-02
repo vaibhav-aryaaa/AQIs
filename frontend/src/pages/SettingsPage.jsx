@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Save, Info, CheckCircle, AlertCircle } from 'lucide-react';
-
-const API_BASE = import.meta.env.VITE_API_URL || '';
+import { API_BASE } from '../api';
 
 export default function SettingsPage() {
   const [threshold, setThreshold] = useState(150);

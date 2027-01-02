@@ -5,17 +5,7 @@ import ForecastChart from '../components/ForecastChart';
 import TicketList from '../components/TicketList';
 import LiveFeed from '../components/LiveFeed';
 import LoadingSpinner from '../components/LoadingSpinner';
-
-const getApiBase = () => {
-  const envUrl = import.meta.env.VITE_API_URL;
-  if (envUrl) return envUrl;
-  if (window.location.hostname.endsWith('vercel.app')) {
-    return 'https://smartaqi-backend.onrender.com';
-  }
-  return '';
-};
-
-const API_BASE = getApiBase();
+import { API_BASE } from '../api';
 
 export default function DashboardPage({ feed }) {
   const [nodes, setNodes] = useState([]);
@@ -128,9 +118,16 @@ export default function DashboardPage({ feed }) {
       }
     };
 
+    const handleWsReconnected = () => {
+      console.log('WebSocket reconnected — refetching current telemetry and tickets.');
+      fetchData();
+    };
+
     window.addEventListener('smartaqi-ws-message', handleWsMessage);
+    window.addEventListener('smartaqi-ws-reconnected', handleWsReconnected);
     return () => {
       window.removeEventListener('smartaqi-ws-message', handleWsMessage);
+      window.removeEventListener('smartaqi-ws-reconnected', handleWsReconnected);
     };
   }, []);
 

@@ -5,8 +5,17 @@ import asyncio
 import random
 import requests
 from typing import List, Optional
-from datetime import datetime, timedelta
-from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Request, Header
+from datetime import datetime, timedelta, timezone
+from fastapi import FastAPI, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Request, Header, Query
+
+def to_utc_iso(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
@@ -249,7 +258,7 @@ async def sync_all_nodes(db: Session):
                         "pm10": reading["pm10"],
                         "co": reading["co"],
                         "aqi": reading["aqi"],
-                        "timestamp": telemetry.timestamp.isoformat()
+                        "timestamp": to_utc_iso(telemetry.timestamp)
                     }
                 })
                 updated_count += 1
@@ -357,7 +366,7 @@ async def process_telemetry_payload(
                 "co": payload.co,
                 "aqi": payload.aqi,
                 "reason": validation_msg,
-                "timestamp": anomaly_record.timestamp.isoformat()
+                "timestamp": to_utc_iso(anomaly_record.timestamp)
             }
         })
 
@@ -392,7 +401,7 @@ async def process_telemetry_payload(
             "co": payload.co,
             "aqi": payload.aqi,
             "source": source,
-            "timestamp": telemetry_record.timestamp.isoformat()
+            "timestamp": to_utc_iso(telemetry_record.timestamp)
         }
     })
     
@@ -461,7 +470,7 @@ def get_current_telemetry(db: Session = Depends(get_db)):
                 "co": latest.co,
                 "aqi": latest.aqi,
                 "source": latest.source,
-                "timestamp": latest.timestamp
+                "timestamp": to_utc_iso(latest.timestamp)
             })
         else:
             current_data.append({
@@ -492,7 +501,7 @@ def get_tickets(db: Session = Depends(get_db)):
             "message": t.message,
             "status": t.status,
             "source": t.source,
-            "timestamp": t.timestamp.isoformat() + 'Z'
+            "timestamp": to_utc_iso(t.timestamp)
         })
     return result
 
@@ -542,7 +551,7 @@ async def run_forecast_and_broadcast_tickets(
                     "message": ticket.message,
                     "status": ticket.status,
                     "source": ticket.source,
-                    "timestamp": ticket.timestamp.isoformat() + 'Z'
+                    "timestamp": to_utc_iso(ticket.timestamp)
                 }
             })
 
@@ -563,7 +572,7 @@ async def run_forecast_and_broadcast_tickets(
                         "message": updated_ticket.message,
                         "status": updated_ticket.status,
                         "source": updated_ticket.source,
-                        "timestamp": updated_ticket.timestamp.isoformat() + 'Z'
+                        "timestamp": to_utc_iso(updated_ticket.timestamp)
                     }
                 })
 
@@ -589,11 +598,15 @@ async def get_node_forecast(node_id: int, db: Session = Depends(get_db)):
         "node_id": node_id,
         "area_name": node.area_name,
         "forecasted_aqi": forecasted_aqi,
-        "forecast_timestamp": (datetime.utcnow() + timedelta(hours=24)).isoformat()
+        "forecast_timestamp": to_utc_iso(datetime.utcnow() + timedelta(hours=24))
     }
 
 @app.get("/api/telemetry/history/{node_id}")
-def get_telemetry_history(node_id: int, hours: int = 6, db: Session = Depends(get_db)):
+def get_telemetry_history(
+    node_id: int,
+    hours: int = Query(default=6, ge=1, le=168),
+    db: Session = Depends(get_db),
+):
     node = db.query(SensorNode).filter(SensorNode.id == node_id).first()
     if not node:
         logger.warning(f"History query rejected: Sensor node {node_id} does not exist.")
@@ -609,7 +622,7 @@ def get_telemetry_history(node_id: int, hours: int = 6, db: Session = Depends(ge
                 .all()
     return [
         {
-            "timestamp": item.timestamp.isoformat() + 'Z',
+            "timestamp": to_utc_iso(item.timestamp),
             "aqi": item.aqi,
             "pm25": item.pm25,
             "pm10": item.pm10,

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { CheckCircle, AlertTriangle, Send, ShieldCheck, ShieldAlert, AlertCircle } from 'lucide-react';
+import { API_BASE } from '../api';
 
 export default function SensorLabPage() {
   const [nodes, setNodes] = useState([]);
@@ -16,16 +17,7 @@ export default function SensorLabPage() {
   useEffect(() => {
     const fetchNodes = async () => {
       try {
-        const getApiBase = () => {
-          const envUrl = import.meta.env.VITE_API_URL;
-          if (envUrl) return envUrl;
-          if (window.location.hostname.endsWith('vercel.app')) {
-            return 'https://smartaqi-backend.onrender.com';
-          }
-          return '';
-        };
-        const apiBaseUrl = getApiBase();
-        const res = await fetch(`${apiBaseUrl}/api/nodes`);
+        const res = await fetch(`${API_BASE}/api/nodes`);
         const data = await res.json();
         setNodes(data);
         if (data.length > 0) {
@@ -44,16 +36,7 @@ export default function SensorLabPage() {
     setPostStatus(null);
     
     try {
-      const getApiBase = () => {
-        const envUrl = import.meta.env.VITE_API_URL;
-        if (envUrl) return envUrl;
-        if (window.location.hostname.endsWith('vercel.app')) {
-          return 'https://smartaqi-backend.onrender.com';
-        }
-        return '';
-      };
-      const apiBaseUrl = getApiBase();
-      const response = await fetch(`${apiBaseUrl}/api/telemetry`, {
+      const response = await fetch(`${API_BASE}/api/telemetry`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

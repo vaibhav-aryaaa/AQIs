@@ -5,6 +5,9 @@ import { Map } from 'lucide-react';
 export default function MapWidget({ nodes = [], onSelectNode, selectedNodeId, forecastValue, loadingForecast }) {
   const [showHeatmap, setShowHeatmap] = useState(true);
 
+  const SYNC_INTERVAL_MINUTES = 15;
+  const STALE_THRESHOLD_MINUTES = 2 * SYNC_INTERVAL_MINUTES;
+
   const position = [28.6139, 77.2090];
 
   const getAqiColor = (aqi) => {
@@ -105,7 +108,8 @@ export default function MapWidget({ nodes = [], onSelectNode, selectedNodeId, fo
         {nodes.map((node) => {
           const markerColor = getAqiColor(node.aqi);
           const isSelected = selectedNodeId === node.node_id;
-          const isStale = !node.timestamp || ((Date.now() - new Date(node.timestamp).getTime()) / 60000 > 5);
+          const parsedTs = node.timestamp ? new Date(node.timestamp).getTime() : NaN;
+          const isStale = !Number.isFinite(parsedTs) || ((Date.now() - parsedTs) / 60000 > STALE_THRESHOLD_MINUTES);
 
           return (
             <React.Fragment key={node.node_id}>

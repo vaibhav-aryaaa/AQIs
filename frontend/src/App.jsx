@@ -6,6 +6,7 @@ import DashboardPage from './pages/DashboardPage';
 import SensorLabPage from './pages/SensorLabPage';
 import SettingsPage from './pages/SettingsPage';
 import GooeyNav from './components/GooeyNav';
+import { API_BASE, getWsUrl } from './api';
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -47,9 +48,8 @@ export default function App() {
     
     const triggerRandomSimulation = async () => {
       try {
-        const apiBaseUrl = import.meta.env.VITE_API_URL || (window.location.hostname.endsWith('vercel.app') ? 'https://smartaqi-backend.onrender.com' : '');
         let adminKey = sessionStorage.getItem('smartaqi_admin_key') || '';
-        let res = await fetch(`${apiBaseUrl}/api/simulate/random-anomaly`, {
+        let res = await fetch(`${API_BASE}/api/simulate/random-anomaly`, {
           method: 'POST',
           headers: adminKey ? { 'X-API-Key': adminKey } : {}
         });
@@ -57,7 +57,7 @@ export default function App() {
           const entered = window.prompt('Admin API Key required for Auto-Simulate:');
           if (entered) {
             sessionStorage.setItem('smartaqi_admin_key', entered);
-            res = await fetch(`${apiBaseUrl}/api/simulate/random-anomaly`, {
+            res = await fetch(`${API_BASE}/api/simulate/random-anomaly`, {
               method: 'POST',
               headers: { 'X-API-Key': entered }
             });
@@ -87,29 +87,7 @@ export default function App() {
 
   // Global WebSocket listener for suspect air reading alerts
   useEffect(() => {
-    const getApiBase = () => {
-      const envUrl = import.meta.env.VITE_API_URL;
-      if (envUrl) return envUrl;
-      if (window.location.hostname.endsWith('vercel.app')) {
-        return 'https://smartaqi-backend.onrender.com';
-      }
-      return '';
-    };
-
-    const apiBaseUrl = getApiBase();
-    let wsUrl;
-    if (apiBaseUrl) {
-      try {
-        const urlObj = new URL(apiBaseUrl);
-        const wsProtocol = urlObj.protocol === 'https:' ? 'wss:' : 'ws:';
-        wsUrl = `${wsProtocol}//${urlObj.host}/api/ws`;
-      } catch (e) {
-        wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:8000/api/ws`;
-      }
-    } else {
-      wsUrl = `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.hostname}:8000/api/ws`;
-    }
-    
+    const wsUrl = getWsUrl();
     console.log('Global App connecting to WebSocket:', wsUrl);
     let isMounted = true;
     let retryCount = 0;
@@ -127,9 +105,13 @@ export default function App() {
           socket.close();
           return;
         }
+        const wasReconnect = retryCount > 0;
         retryCount = 0;
         setWsStatus('connected');
         console.log('Global WebSocket connected.');
+        if (wasReconnect) {
+          window.dispatchEvent(new CustomEvent('smartaqi-ws-reconnected'));
+        }
       };
 
       socket.onmessage = (event) => {
